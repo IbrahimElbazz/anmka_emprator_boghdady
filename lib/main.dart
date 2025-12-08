@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:screen_protector/screen_protector.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
@@ -56,8 +57,16 @@ class _WebViewScreenState extends State<WebViewScreen> {
   }
 
   void _initializeWebViewController() {
+    // Set a proper user agent for YouTube compatibility
+    final userAgent = defaultTargetPlatform == TargetPlatform.android
+        ? 'Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+        : 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0.3 Mobile/15E148 Safari/604.1';
+
     _webViewController = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(userAgent)
+      ..enableZoom(true)
+      ..setBackgroundColor(Colors.white)
       ..addJavaScriptChannel(
         'FilePickerChannel',
         onMessageReceived: (JavaScriptMessage message) async {
@@ -90,9 +99,10 @@ class _WebViewScreenState extends State<WebViewScreen> {
                 _hasLoadedSuccessfully = true;
                 _errorMessage = null;
               });
-              // Inject JavaScript to handle file inputs (only once per page)
+              // Inject JavaScript to handle file inputs and YouTube videos (only once per page)
               if (!_scriptInjected) {
                 _injectFilePickerScript();
+                _enableYouTubePlayback();
               }
             }
           },
@@ -164,6 +174,15 @@ class _WebViewScreenState extends State<WebViewScreen> {
               return NavigationDecision.prevent;
             }
 
+            // Allow YouTube URLs to load in WebView
+            if (url.contains('youtube.com') ||
+                url.contains('youtu.be') ||
+                url.contains('googlevideo.com') ||
+                url.contains('ytimg.com')) {
+              debugPrint('📺 Allowing YouTube URL: $url');
+              return NavigationDecision.navigate;
+            }
+
             // Check if it's an external URL scheme (WhatsApp, tel, mailto, etc.)
             if (url.startsWith('whatsapp://') ||
                 url.startsWith('tel:') ||
@@ -200,10 +219,18 @@ class _WebViewScreenState extends State<WebViewScreen> {
         },
       );
 
+    // Configure Android-specific settings for video playback
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final androidController =
+          _webViewController.platform as AndroidWebViewController;
+      androidController.setMediaPlaybackRequiresUserGesture(false);
+    }
+
     // Print header when app opens
     debugPrint('🔧 WebView initialized');
     debugPrint('📋 Headers being sent: X-App-Source: anmka');
     debugPrint('🌐 Loading URL: $_initialUrl');
+    debugPrint('🎥 Video playback enabled: true');
   }
 
   /// Initialize screen protection on Android/iOS
@@ -511,6 +538,55 @@ class _WebViewScreenState extends State<WebViewScreen> {
           ),
         );
       }
+    }
+  }
+
+  /// Enable YouTube video playback in WebView
+  Future<void> _enableYouTubePlayback() async {
+    const script = '''
+      (function() {
+        try {
+          // Enable autoplay for iframes (YouTube embeds)
+          const iframes = document.querySelectorAll('iframe[src*="youtube.com"], iframe[src*="youtu.be"]');
+          iframes.forEach(function(iframe) {
+            iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+            iframe.setAttribute('allowfullscreen', 'true');
+          });
+          
+          // Also handle dynamically added iframes
+          const observer = new MutationObserver(function(mutations) {
+            mutations.forEach(function(mutation) {
+              mutation.addedNodes.forEach(function(node) {
+                if (node.nodeType === 1) {
+                  const newIframes = node.querySelectorAll ? node.querySelectorAll('iframe[src*="youtube.com"], iframe[src*="youtu.be"]') : [];
+                  newIframes.forEach(function(iframe) {
+                    iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+                    iframe.setAttribute('allowfullscreen', 'true');
+                  });
+                }
+              });
+            });
+          });
+          
+          if (document.body) {
+            observer.observe(document.body, {
+              childList: true,
+              subtree: true
+            });
+          }
+          
+          console.log('✅ YouTube playback enabled');
+        } catch (err) {
+          console.error('❌ Error enabling YouTube playback:', err);
+        }
+      })();
+    ''';
+
+    try {
+      await _webViewController.runJavaScript(script);
+      debugPrint('✅ YouTube playback script injected');
+    } catch (e) {
+      debugPrint('❌ Error injecting YouTube playback script: $e');
     }
   }
 
